@@ -1,0 +1,61 @@
+# OpenTelemetry Collector Configuration for Test App
+# This runs as a sidecar or standalone collector
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  batch:
+    timeout: 10s
+    send_batch_max_size: 1000
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+  resource:
+    attributes:
+      - key: service.name
+        value: "order-api"
+        action: upsert
+      - key: deployment.environment
+        value: "hackathon"
+        action: upsert
+
+exporters:
+  # Export to console for local debugging
+  logging:
+    loglevel: debug
+    sampling_initial: 5
+    sampling_thereafter: 200
+
+  # Export to Prometheus (for metrics)
+  prometheus:
+    endpoint: 0.0.0.0:9464
+    namespace: "order_api"
+
+  # Export to Jaeger (for traces) - if available
+  # jaeger:
+  #   endpoint: jaeger:14250
+  #   tls:
+  #     insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch, resource]
+      exporters: [logging]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch, resource]
+      exporters: [prometheus, logging]
+  telemetry:
+    logs:
+      level: info
+    metrics:
+      level: basic
+      address: 0.0.0.0:8888

@@ -1,0 +1,46 @@
+# Prometheus Configuration for Incident Triage Agent
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: 'incident-triage-hackathon'
+    environment: 'development'
+
+scrape_configs:
+  # Test App metrics
+  - job_name: 'test-app'
+    static_configs:
+      - targets: ['test-app:8001']
+    metrics_path: '/metrics'
+
+  # OpenTelemetry Collector metrics
+  - job_name: 'otel-collector'
+    static_configs:
+      - targets: ['otel-collector:8888']
+
+  # Prometheus self-monitoring
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Redis metrics (if using redis-exporter)
+  # - job_name: 'redis'
+  #   static_configs:
+  #     - targets: ['redis-exporter:9121']
+
+  # ChromaDB metrics (if exposed)
+  # - job_name: 'chromadb'
+  #   static_configs:
+  #     - targets: ['chromadb:8000']
+
+# Alerting rules (optional)
+rule_files:
+  # - "alerts/*.yml"
+
+# Remote write (for Infriqa Managed - configure when deploying)
+# remote_write:
+#   - url: https://your-infriqa-endpoint/prometheus/api/v1/write
+#     basic_auth:
+#       username: your-username
+#       password: your-password
