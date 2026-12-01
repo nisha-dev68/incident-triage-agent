@@ -5,43 +5,50 @@ A minimal FastAPI service with 3 endpoints that emits structured logs,
 OpenTelemetry traces, and Prometheus metrics for the Watcher Agent to monitor.
 
 Endpoints:
-- POST /orders - Create order (triggers inventory + payment)
-- GET /inventory/{item_id} - Check inventory
-- POST /payments - Process payment
+- POST /orders              Create order (checks inventory, processes payment)
+- GET  /inventory/{item_id} Check inventory for one item
+- POST /payments            Process a payment directly
+
+Fault toggles (for the Operate demo):
+- POST /faults/n-plus-one
+- POST /faults/retry-storm
+- POST /faults/memory-leak
+- POST /faults/third-party-timeout
 """
 
 import os
+import random
 import time
 import uuid
-import random
 from contextlib import asynccontextmanager
-from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
-import structlog
-from prometheus_client import Counter, Histogram, Gauge, generate_latest, CONTENT_TYPE_LATEST
-
-# OpenTelemetry
 from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk.resources import Resource, SERVICE_NAME
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
+)
+from pydantic import BaseModel, Field
+import structlog
 
-# Configure structured logging
+# ---------------------------------------------------------------------------
+# Structured logging (JSON lines -> consumable by the Watcher Agent)
+# ---------------------------------------------------------------------------
 structlog.configure(
     processors=[
-        structlog.stdlib.filter_by_level,
-        structlog.stdlib.add_logger_name,
         structlog.stdlib.add_log_level,
-        structlog.stdlib.PositionalArgumentsFormatter(),
-        structlog.processors.TimeStamper(fmt="iso"),
+        structlog.stdlib.add_logger_name,
+        structlog.processors.TimeStamper(fmt="iso", utc=True, key="timestamp"),
         structlog.processors.StackInfoRenderer(),
         structlog.processors.format_exc_info,
-        structlog.processors.UnicodeDecoder(),
         structlog.processors.JSONRenderer(),
     ],
     context_class=dict,
@@ -50,61 +57,46 @@ structlog.configure(
     cache_logger_on_first_use=True,
 )
 
-logger = structlog.get_logger()
+logger = structlog.get_logger("order-api")
 
+# ---------------------------------------------------------------------------
 # Prometheus metrics
+# ---------------------------------------------------------------------------
 REQUEST_COUNT = Counter(
-    "http_requests_total",
-    "Total HTTP requests",
-    ["method", "endpoint", "status"]
+    "http_requests_total", "Total HTTP requests", ["method", "endpoint", "status"]
 )
 REQUEST_LATENCY = Histogram(
-    "http_request_duration_seconds",
-    "HTTP request latency in seconds",
-    ["method", "endpoint"]
+    "http_request_duration_seconds", "HTTP request latency (s)", ["method", "endpoint"]
 )
 ACTIVE_REQUESTS = Gauge(
-    "http_requests_active",
-    "Active HTTP requests",
-    ["method", "endpoint"]
+    "http_requests_active", "Active HTTP requests", ["method", "endpoint"]
 )
-ORDER_COUNT = Counter(
-    "orders_created_total",
-    "Total orders created",
-    ["status"]
-)
-INVENTORY_CHECKS = Counter(
-    "inventory_checks_total",
-    "Total inventory checks",
-    ["result"]
-)
-PAYMENT_COUNT = Counter(
-    "payments_processed_total",
-    "Total payments processed",
-    ["status"]
-)
-# Cost estimation metric (simulated cloud cost per request)
+ORDER_COUNT = Counter("orders_created_total", "Orders created", ["status"])
+INVENTORY_CHECKS = Counter("inventory_checks_total", "Inventory checks", ["result"])
+PAYMENT_COUNT = Counter("payments_processed_total", "Payments processed", ["status"])
 REQUEST_COST = Histogram(
-    "request_estimated_cost_usd",
-    "Estimated cloud cost per request in USD",
-    ["endpoint"]
+    "request_estimated_cost_usd", "Estimated cloud cost per request (USD)", ["endpoint"]
 )
 
-# OpenTelemetry setup
-OTEL_ENDPOINT = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318/v1/traces")
+# ---------------------------------------------------------------------------
+# OpenTelemetry
+# ---------------------------------------------------------------------------
+OTEL_ENDPOINT = os.getenv(
+    "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4318/v1/traces"
+)
 SERVICE_NAME_VALUE = os.getenv("OTEL_SERVICE_NAME", "order-api")
 
 trace.set_tracer_provider(
-    TracerProvider(
-        resource=Resource.create({SERVICE_NAME: SERVICE_NAME_VALUE})
-    )
+    TracerProvider(resource=Resource.create({SERVICE_NAME: SERVICE_NAME_VALUE}))
 )
 tracer = trace.get_tracer(__name__)
+trace.get_tracer_provider().add_span_processor(
+    BatchSpanProcessor(OTLPSpanExporter(endpoint=OTEL_ENDPOINT))
+)
 
-otlp_exporter = OTLPSpanExporter(endpoint=OTEL_ENDPOINT)
-trace.get_tracer_provider().add_span_processor(BatchSpanProcessor(otlp_exporter))
-
-# Simulated database (in-memory for demo)
+# ---------------------------------------------------------------------------
+# Simulated state
+# ---------------------------------------------------------------------------
 INVENTORY_DB = {
     "item_001": {"name": "Widget A", "stock": 100, "price": 29.99},
     "item_002": {"name": "Widget B", "stock": 50, "price": 49.99},
@@ -113,34 +105,38 @@ INVENTORY_DB = {
     "item_005": {"name": "Gadget Y", "stock": 5, "price": 499.99},
 }
 
-# Fault injection flags (set via environment or API for demo)
-FAULT_N_PLUS_ONE = os.getenv("FAULT_N_PLUS_ONE", "false").lower() == "true"
-FAULT_RETRY_STORM = os.getenv("FAULT_RETRY_STORM", "false").lower() == "true"
-FAULT_MEMORY_LEAK = os.getenv("FAULT_MEMORY_LEAK", "false").lower() == "true"
-FAULT_THIRD_PARTY_TIMEOUT = os.getenv("FAULT_THIRD_PARTY_TIMEOUT", "false").lower() == "true"
+FAULTS = {
+    "n_plus_one": os.getenv("FAULT_N_PLUS_ONE", "false").lower() == "true",
+    "retry_storm": os.getenv("FAULT_RETRY_STORM", "false").lower() == "true",
+    "memory_leak": os.getenv("FAULT_MEMORY_LEAK", "false").lower() == "true",
+    "third_party_timeout": os.getenv("FAULT_THIRD_PARTY_TIMEOUT", "false").lower()
+    == "true",
+}
 
-# Memory leak simulation storage
-MEMORY_LEAK_STORAGE = []
+MEMORY_LEAK_STORAGE: list[dict] = []
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan handler."""
     logger.info("test_app_starting", service=SERVICE_NAME_VALUE)
-    FastAPIInstrumentor.instrument_app(app, tracer_provider=trace.get_tracer_provider())
+    FastAPIInstrumentor.instrument_app(
+        app, tracer_provider=trace.get_tracer_provider()
+    )
     yield
     logger.info("test_app_shutting_down", service=SERVICE_NAME_VALUE)
 
 
 app = FastAPI(
     title="Order Processing API",
-    description="Test application for Incident Triage Agent demo",
+    description="Test application for the Incident Triage Agent demo",
     version="0.1.0",
     lifespan=lifespan,
 )
 
 
-# Request/Response Models
+# ---------------------------------------------------------------------------
+# Schemas
+# ---------------------------------------------------------------------------
 class OrderItem(BaseModel):
     item_id: str
     quantity: int = Field(gt=0, le=100)
@@ -178,215 +174,182 @@ class PaymentResponse(BaseModel):
     amount: float
 
 
-# Middleware for metrics
+# ---------------------------------------------------------------------------
+# Middleware
+# ---------------------------------------------------------------------------
 @app.middleware("http")
 async def metrics_middleware(request: Request, call_next):
     method = request.method
     endpoint = request.url.path
     ACTIVE_REQUESTS.labels(method=method, endpoint=endpoint).inc()
-    start_time = time.time()
-
+    start = time.time()
+    status = 500
     try:
         response = await call_next(request)
         status = response.status_code
         return response
-    except Exception as e:
-        status = 500
-        raise
     finally:
-        duration = time.time() - start_time
+        duration = time.time() - start
         ACTIVE_REQUESTS.labels(method=method, endpoint=endpoint).dec()
         REQUEST_COUNT.labels(method=method, endpoint=endpoint, status=status).inc()
         REQUEST_LATENCY.labels(method=method, endpoint=endpoint).observe(duration)
-
-        # Estimate cost (simplified: $0.0001 per request + $0.00001 per ms)
-        cost = 0.0001 + (duration * 0.00001)
-        REQUEST_COST.labels(endpoint=endpoint).observe(cost)
-
-
-# Health check
-@app.get("/health")
-async def health():
-    return {"status": "healthy", "service": SERVICE_NAME_VALUE}
+        REQUEST_COST.labels(endpoint=endpoint).observe(
+            0.0001 + duration * 0.00001
+        )
 
 
-# Metrics endpoint for Prometheus
-@app.get("/metrics")
-async def metrics():
-    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+# ---------------------------------------------------------------------------
+# Simulated dependencies
+# ---------------------------------------------------------------------------
+async def simulate_db_query(item_id: str) -> None:
+    with tracer.start_as_current_span("db_query") as span:
+        span.set_attribute("table", "inventory")
+        span.set_attribute("item_id", item_id)
+        time.sleep(0.005)
 
 
-# Fault injection control endpoints (for demo)
-@app.post("/faults/n-plus-one")
-async def enable_n_plus_one(enabled: bool = True):
-    global FAULT_N_PLUS_ONE
-    FAULT_N_PLUS_ONE = enabled
-    logger.info("fault_toggled", fault="n_plus_one", enabled=enabled)
-    return {"fault": "n_plus_one", "enabled": enabled}
+async def simulate_external_api_call(service: str, amount: float) -> None:
+    with tracer.start_as_current_span("external_api_call") as span:
+        span.set_attribute("service", service)
+        span.set_attribute("amount", amount)
+        time.sleep(0.05)
+        if random.random() < 0.05:
+            raise TimeoutError(f"{service} timeout")
 
 
-@app.post("/faults/retry-storm")
-async def enable_retry_storm(enabled: bool = True):
-    global FAULT_RETRY_STORM
-    FAULT_RETRY_STORM = enabled
-    logger.info("fault_toggled", fault="retry_storm", enabled=enabled)
-    return {"fault": "retry_storm", "enabled": enabled}
-
-
-@app.post("/faults/memory-leak")
-async def enable_memory_leak(enabled: bool = True):
-    global FAULT_MEMORY_LEAK
-    FAULT_MEMORY_LEAK = enabled
-    logger.info("fault_toggled", fault="memory_leak", enabled=enabled)
-    return {"fault": "memory_leak", "enabled": enabled}
-
-
-@app.post("/faults/third-party-timeout")
-async def enable_third_party_timeout(enabled: bool = True):
-    global FAULT_THIRD_PARTY_TIMEOUT
-    FAULT_THIRD_PARTY_TIMEOUT = enabled
-    logger.info("fault_toggled", fault="third_party_timeout", enabled=enabled)
-    return {"fault": "third_party_timeout", "enabled": enabled}
-
-
-# Simulated external service calls
 async def call_inventory_service(item_id: str, quantity: int) -> dict:
-    """Simulate calling inventory service with optional faults."""
     with tracer.start_as_current_span("call_inventory_service") as span:
         span.set_attribute("item_id", item_id)
         span.set_attribute("quantity", quantity)
 
-        # Simulate N+1 query fault: query DB once per item instead of batch
-        if FAULT_N_PLUS_ONE:
+        if FAULTS["n_plus_one"]:
+            # Intentionally inefficient: one DB round-trip per unit ordered
             logger.warning("fault_triggered", fault="n_plus_one", item_id=item_id)
-            # Intentionally inefficient: loop with delay
             for _ in range(quantity):
                 await simulate_db_query(item_id)
-                time.sleep(0.01)  # Simulate DB round-trip
         else:
-            # Normal: single batch query
             await simulate_db_query(item_id)
 
         item = INVENTORY_DB.get(item_id)
         if not item:
+            INVENTORY_CHECKS.labels(result="not_found").inc()
             raise HTTPException(status_code=404, detail=f"Item {item_id} not found")
-
         if item["stock"] < quantity:
             INVENTORY_CHECKS.labels(result="insufficient_stock").inc()
-            raise HTTPException(status_code=400, detail=f"Insufficient stock for {item_id}")
+            raise HTTPException(
+                status_code=400, detail=f"Insufficient stock for {item_id}"
+            )
 
         INVENTORY_CHECKS.labels(result="success").inc()
         return {"item_id": item_id, "available": True, "price": item["price"]}
 
 
 async def call_payment_service(amount: float, payment_method: str) -> dict:
-    """Simulate calling payment service with optional faults."""
     with tracer.start_as_current_span("call_payment_service") as span:
         span.set_attribute("amount", amount)
         span.set_attribute("payment_method", payment_method)
 
-        # Simulate retry storm: exponential backoff with too many retries
-        max_retries = 10 if FAULT_RETRY_STORM else 3
+        max_retries = 10 if FAULTS["retry_storm"] else 3
         base_delay = 0.1
 
         for attempt in range(max_retries):
             try:
                 await simulate_external_api_call("payment-gateway", amount)
 
-                # Simulate third-party timeout fault
-                if FAULT_THIRD_PARTY_TIMEOUT and attempt == 0:
+                if FAULTS["third_party_timeout"] and attempt == 0:
                     logger.warning("fault_triggered", fault="third_party_timeout")
                     raise TimeoutError("Payment gateway timeout")
 
                 PAYMENT_COUNT.labels(status="success").inc()
-                return {"status": "success", "transaction_id": f"txn_{uuid.uuid4().hex[:12]}"}
-
-            except TimeoutError as e:
+                return {
+                    "status": "success",
+                    "transaction_id": f"txn_{uuid.uuid4().hex[:12]}",
+                }
+            except TimeoutError as exc:
                 if attempt == max_retries - 1:
                     PAYMENT_COUNT.labels(status="failed").inc()
-                    logger.error("payment_failed", error=str(e), attempts=attempt + 1)
-                    raise HTTPException(status_code=504, detail="Payment gateway timeout after retries")
-
-                delay = base_delay * (2 ** attempt) + random.uniform(0, 0.1)
-                logger.warning("payment_retry", attempt=attempt + 1, delay=delay)
+                    logger.error(
+                        "payment_failed", error=str(exc), attempts=attempt + 1
+                    )
+                    raise HTTPException(
+                        status_code=504,
+                        detail="Payment gateway timeout after retries",
+                    )
+                delay = base_delay * (2**attempt) + random.uniform(0, 0.1)
+                logger.warning(
+                    "payment_retry", attempt=attempt + 1, delay=round(delay, 3)
+                )
                 time.sleep(delay)
 
         PAYMENT_COUNT.labels(status="failed").inc()
         raise HTTPException(status_code=500, detail="Payment processing failed")
 
 
-async def simulate_db_query(item_id: str):
-    """Simulate a database query with tracing."""
-    with tracer.start_as_current_span("db_query") as span:
-        span.set_attribute("table", "inventory")
-        span.set_attribute("item_id", item_id)
-        time.sleep(0.005)  # Simulate DB latency
+# ---------------------------------------------------------------------------
+# Endpoints
+# ---------------------------------------------------------------------------
+@app.get("/health")
+async def health():
+    return {"status": "healthy", "service": SERVICE_NAME_VALUE}
 
 
-async def simulate_external_api_call(service: str, amount: float):
-    """Simulate an external API call with tracing."""
-    with tracer.start_as_current_span("external_api_call") as span:
-        span.set_attribute("service", service)
-        span.set_attribute("amount", amount)
-        time.sleep(0.05)  # Simulate network latency
-
-        # Simulate occasional failures
-        if random.random() < 0.05:
-            raise TimeoutError(f"{service} timeout")
+@app.get("/metrics")
+async def metrics():
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-# API Endpoints
 @app.post("/orders", response_model=OrderResponse, status_code=201)
 async def create_order(order: OrderCreate):
-    """Create a new order - triggers inventory check and payment."""
     order_id = f"ord_{uuid.uuid4().hex[:12]}"
-    logger.info("order_created", order_id=order_id, customer_id=order.customer_id, item_count=len(order.items))
+    logger.info(
+        "order_created",
+        order_id=order_id,
+        customer_id=order.customer_id,
+        item_count=len(order.items),
+    )
 
     total = 0.0
-    order_items = []
+    order_items: list[dict] = []
 
     with tracer.start_as_current_span("create_order") as span:
         span.set_attribute("order_id", order_id)
         span.set_attribute("customer_id", order.customer_id)
         span.set_attribute("item_count", len(order.items))
 
-        # Check inventory for each item
         for item in order.items:
-            inv_result = await call_inventory_service(item.item_id, item.quantity)
-            item_total = inv_result["price"] * item.quantity
+            inv = await call_inventory_service(item.item_id, item.quantity)
+            item_total = inv["price"] * item.quantity
             total += item_total
-            order_items.append({
-                "item_id": item.item_id,
-                "quantity": item.quantity,
-                "unit_price": inv_result["price"],
-                "total": item_total
-            })
+            order_items.append(
+                {
+                    "item_id": item.item_id,
+                    "quantity": item.quantity,
+                    "unit_price": inv["price"],
+                    "total": item_total,
+                }
+            )
 
-        # Process payment
-        payment = await call_payment_service(total, "card")
-
+        await call_payment_service(total, "card")
         ORDER_COUNT.labels(status="completed").inc()
 
-        # Simulate memory leak: accumulate data in global list
-        if FAULT_MEMORY_LEAK:
-            MEMORY_LEAK_STORAGE.append({
-                "order_id": order_id,
-                "timestamp": time.time(),
-                "data": "x" * 10000  # 10KB per order
-            })
-            logger.warning("fault_triggered", fault="memory_leak", storage_size_mb=len(MEMORY_LEAK_STORAGE) * 10 / 1024)
+        if FAULTS["memory_leak"]:
+            MEMORY_LEAK_STORAGE.append(
+                {"order_id": order_id, "ts": time.time(), "blob": "x" * 10_000}
+            )
+            logger.warning(
+                "fault_triggered",
+                fault="memory_leak",
+                stored_items=len(MEMORY_LEAK_STORAGE),
+                estimated_mb=round(len(MEMORY_LEAK_STORAGE) * 10 / 1024, 2),
+            )
 
     return OrderResponse(
-        order_id=order_id,
-        status="completed",
-        total=total,
-        items=order_items
+        order_id=order_id, status="completed", total=total, items=order_items
     )
 
 
 @app.get("/inventory/{item_id}", response_model=InventoryResponse)
 async def get_inventory(item_id: str):
-    """Check inventory for a specific item."""
     logger.info("inventory_checked", item_id=item_id)
 
     with tracer.start_as_current_span("get_inventory") as span:
@@ -403,38 +366,61 @@ async def get_inventory(item_id: str):
             name=item["name"],
             stock=item["stock"],
             price=item["price"],
-            available=item["stock"] > 0
+            available=item["stock"] > 0,
         )
 
 
 @app.post("/payments", response_model=PaymentResponse)
 async def process_payment(payment: PaymentCreate):
-    """Process a payment directly."""
-    logger.info("payment_initiated", order_id=payment.order_id, amount=payment.amount)
+    logger.info(
+        "payment_initiated",
+        order_id=payment.order_id,
+        amount=payment.amount,
+    )
 
     with tracer.start_as_current_span("process_payment") as span:
         span.set_attribute("order_id", payment.order_id)
         span.set_attribute("amount", payment.amount)
 
         result = await call_payment_service(payment.amount, payment.payment_method)
-
         return PaymentResponse(
             payment_id=result["transaction_id"],
             status=result["status"],
-            amount=payment.amount
+            amount=payment.amount,
         )
 
 
-# Debug endpoint to check memory leak
+# ---------------------------------------------------------------------------
+# Fault toggles + debug
+# ---------------------------------------------------------------------------
+@app.post("/faults/{name}")
+async def toggle_fault(name: str, enabled: bool = True):
+    key = name.replace("-", "_")
+    if key not in FAULTS:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Unknown fault '{name}'. Valid: {list(FAULTS)}",
+        )
+    FAULTS[key] = enabled
+    logger.info("fault_toggled", fault=key, enabled=enabled)
+    return {"fault": key, "enabled": enabled}
+
+
+@app.get("/faults")
+async def list_faults():
+    return FAULTS
+
+
 @app.get("/debug/memory")
 async def debug_memory():
     return {
-        "memory_leak_enabled": FAULT_MEMORY_LEAK,
+        "memory_leak_enabled": FAULTS["memory_leak"],
         "stored_items": len(MEMORY_LEAK_STORAGE),
-        "estimated_mb": len(MEMORY_LEAK_STORAGE) * 10 / 1024
+        "estimated_mb": round(len(MEMORY_LEAK_STORAGE) * 10 / 1024, 2),
     }
 
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run(app, host="0.0.0.0", port=8001)
