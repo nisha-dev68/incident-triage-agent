@@ -163,15 +163,15 @@ def retrieve_context(incident: IncidentEvent) -> List[Document]:
     return rerank(runbook_docs + commit_docs + incident_docs)
 ```
 
-### 3.3 Runbook Topics (15 Curated)
+### 3.3 Runbook Topics (17 Curated)
 
 | Category | Runbooks |
 |----------|----------|
-| Database | N+1 query detection, connection pool exhaustion, slow query analysis |
-| HTTP/External | Timeout cascade, retry storm, circuit breaker misconfig |
-| Resource | Memory leak, CPU throttling, disk pressure |
-| Application | Null pointer, config drift, feature flag flip |
-| Cost | Idle resource detection, over-provisioned instances, token budget breach |
+| Database (3) | N+1 query detection, connection pool exhaustion, slow query analysis |
+| HTTP/External (4) | Timeout cascade, retry storm, circuit breaker misconfig, third-party timeout |
+| Resource (3) | Memory leak, CPU throttling, disk pressure |
+| Application (4) | Null pointer, config drift, feature flag flip, deployment rollback |
+| Cost (4) | Idle resource detection, over-provisioned instances, token budget breach, unused services |
 
 ---
 
