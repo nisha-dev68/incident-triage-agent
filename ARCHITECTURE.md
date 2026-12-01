@@ -310,12 +310,33 @@ def retrieve_context(incident: IncidentEvent) -> List[Document]:
 
 ---
 
-## 9. Next Steps (Build Phase)
+## 9. Implementation Status (as of Dec 5, 2026)
 
-1. **Day 2:** Implement Watcher Agent with rule-based detectors + IncidentEvent emission
-2. **Day 3:** Build Analyst Agent with ChromaDB RAG + commit correlation
-3. **Day 4:** Build Remediation Agent with GitHub PR comments + Slack approval flow
-4. **Day 5:** Deploy all to Infriqa Managed; validate end-to-end flow
+| Component | Status | Files |
+|-----------|--------|-------|
+| Architecture design | ✅ Complete | `ARCHITECTURE.md` |
+| Test app (FastAPI + OTel) | ✅ Complete | `test-app/main.py`, `test-app/Dockerfile`, `test-app/otel-config.yaml` |
+| Watcher Agent | ✅ Complete | `watcher/agent.py`, `watcher/detectors.py`, `watcher/models.py` |
+| Analyst Agent | ✅ Complete | `analyst/agent.py`, `analyst/models.py` |
+| Remediation Agent | ✅ Complete | `remediation/agent.py`, `remediation/models.py` |
+| Shared data models | ✅ Complete | `shared/models.py` |
+| End-to-end demo | ✅ Verified | `demo_pipeline.py` |
+| Runbooks (RAG knowledge base) | ✅ Complete | `runbooks/*.md` (17 files) |
+| Docker Compose stack | ✅ Complete | `docker-compose.yml`, `infra/prometheus.yml`, `infra/grafana-datasources.yml` |
+
+---
+
+## 10. Unstop Submission Checklist
+
+- [ ] Register on Unstop (deadline: Dec 5, 11:59 PM IST)
+- [ ] Submit problem statement
+- [ ] Submit architecture design (this document)
+- [ ] Submit working application link (GitHub repo)
+- [ ] Submit deployment proof (Infriqa Managed deploy)
+- [ ] Submit operations demonstration (fault injection demo video)
+- [ ] Submit source code link (GitHub)
+- [ ] Submit demo video (Design → Build → Operate walkthrough)
+- [ ] Mark which parts used Infriqa vs other tools
 
 ---
 
