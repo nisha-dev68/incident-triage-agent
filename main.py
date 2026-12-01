@@ -40,24 +40,17 @@ def _mount_dashboard() -> bool:
 
 
 def _mount_test_app() -> bool:
-    """Mount the test app at /api (directory name contains a hyphen, so load by path)."""
     global _test_app_ok
     try:
-        path = ROOT / "test-app" / "main.py"
-        spec = importlib.util.spec_from_file_location("test_app_main", path)
-        if spec is None or spec.loader is None:
-            print("[main] test-app spec could not be built")
-            return False
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        app.mount("/api", module.app)
+        # Get absolute path relative to main.py
+        from test_app.main import app as test_app_app
+        app.mount("/api", test_app_app)
         _test_app_ok = True
-        print("[main] test app mounted at /api")
+        print("[main] test app mounted at /api via import")
         return True
-    except Exception as exc:  # pragma: no cover - deployment resilience
+    except Exception as exc:
         print(f"[main] test-app mount failed: {exc}")
         return False
-
 
 _mount_dashboard()
 _mount_test_app()
