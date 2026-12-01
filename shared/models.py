@@ -69,7 +69,7 @@ class Diagnosis:
 
     root_cause: str
     confidence: float         # 0..1
-    evidence: list[Evidence] = field(default_factory=list)
+    evidence: list = field(default_factory=list)   # list[Evidence] or list[dict]
 
     suggested_fix: str = ""
     risk_level: str = "low"   # low | medium | high
@@ -79,11 +79,21 @@ class Diagnosis:
     estimated_cost_usd: float = 0.0
 
     def to_dict(self) -> dict:
-        d = asdict(self)
-        return d
+        return asdict(self)
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), default=str)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Diagnosis":
+        """Rebuild a Diagnosis from JSON (evidence may be plain dicts)."""
+        known = {
+            "incident_id", "diagnosed_at", "root_cause", "confidence",
+            "evidence", "suggested_fix", "risk_level", "tokens_used",
+            "estimated_cost_usd",
+        }
+        filtered = {k: v for k, v in data.items() if k in known}
+        return cls(**filtered)
 
 
 # ---------------------------------------------------------------------------

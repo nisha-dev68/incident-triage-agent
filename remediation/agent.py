@@ -381,7 +381,7 @@ def _build_action_body(diagnosis: Diagnosis) -> str:
     lines = [
         f"## 🔧 Remediation Proposal — {diagnosis.incident_id}",
         "",
-        f"**Created:** {diagnosis.created_at}",
+        f"**Created:** {diagnosis.diagnosed_at}",
         f"**Root Cause:** {diagnosis.root_cause}",
         f"**Confidence:** {diagnosis.confidence:.0%}",
         f"**Risk Level:** {diagnosis.risk_level}",
