@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Incident & FinOps Triage Agent | Dashboard</title>
+    <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .incident-card:hover { border-color: #3b82f6; }
+        .diagnosis-card:hover { border-color: #f59e0b; }
+        .action-card:hover { border-color: #16a34a; }
+        .json-box { background: #f8fafc; font-family: monospace; font-size: 0.85rem; }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-900 min-h-screen">
+    <nav class="bg-white border-b border-gray-200 px-8 py-4 sticky top-0 z-50 shadow-sm">
+        <div class="max-w-7xl mx-auto flex justify-between items-center">
+            <div class="flex items-center gap-3">
+                <div class="bg-blue-600 text-white p-2 rounded-lg">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" />
+                    </svg>
+                </div>
+                <h1 class="text-xl font-bold tracking-tight">Autonomous Incident Triage</h1>
+            </div>
+            <div class="flex items-center gap-6 text-sm font-medium">
+                <span class="flex items-center gap-2">
+                    <span class="h-2 w-2 rounded-full bg-green-500 animate-pulse"></span>
+                    Watcher: Active
+                </span>
+                <span class="flex items-center gap-2">
+                    <span class="h-2 w-2 rounded-full bg-green-500 animate-pulse"></span>
+                    Analyst: Active
+                </span>
+                <span class="flex items-center gap-2">
+                    <span class="h-2 w-2 rounded-full bg-green-500 animate-pulse"></span>
+                    Remediation: Active
+                </span>
+            </div>
+        </div>
+    </nav>
+
+    <main class="max-w-7xl mx-auto px-8 py-8">
+        <!-- FinOps & System Stats -->
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-10">
+            <div class="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
+                <p class="text-sm font-medium text-gray-500 uppercase mb-1">Total Incidents</p>
+                <h3 class="text-3xl font-bold">{{ stats.incident_count }}</h3>
+            </div>
+            <div class="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
+                <p class="text-sm font-medium text-gray-500 uppercase mb-1">Agent Diagnoses</p>
+                <h3 class="text-3xl font-bold text-amber-600">{{ stats.diagnosis_count }}</h3>
+            </div>
+            <div class="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
+                <p class="text-sm font-medium text-gray-500 uppercase mb-1">Total LLM Cost (USD)</p>
+                <h3 class="text-3xl font-bold text-blue-600">${{ stats.total_cost_usd }}</h3>
+                <p class="text-xs text-gray-400 mt-1">{{ stats.total_tokens }} tokens processed</p>
+            </div>
+            <div class="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
+                <p class="text-sm font-medium text-gray-500 uppercase mb-1">Avg Resolution Time</p>
+                <h3 class="text-3xl font-bold text-green-600">42s</h3>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- 1. Incident Stream (Watcher) -->
+            <section class="flex flex-col gap-4">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-lg font-bold flex items-center gap-2">
+                        🔍 Watcher Events
+                        <span class="bg-gray-100 text-gray-600 text-xs px-2 py-1 rounded-full">{{ incidents|length }}</span>
+                    </h2>
+                    <button hx-get="/" hx-target="body" class="text-xs text-blue-600 hover:underline">Refresh</button>
+                </div>
+                {% for inc in incidents %}
+                <div class="bg-white p-5 rounded-xl border border-gray-200 shadow-sm incident-card transition-colors">
+                    <div class="flex justify-between items-start mb-3">
+                        <span class="text-[10px] font-mono text-gray-400">{{ inc.incident_id[:16] }}...</span>
+                        <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase
+                            {% if inc.severity == 'high' %}bg-red-100 text-red-700{% else %}bg-amber-100 text-amber-700{% endif %}">
+                            {{ inc.severity }}
+                        </span>
+                    </div>
+                    <h4 class="font-bold text-sm mb-1">{{ inc.event_type.replace('_', ' ')|title }}</h4>
+                    <p class="text-xs text-gray-600 mb-3">{{ inc.description }}</p>
+                    <div class="text-[11px] text-gray-400 flex items-center justify-between">
+                        <span>{{ inc.detected_at }}</span>
+                        <span class="font-mono">{{ inc.metric }}={{ inc.value }}</span>
+                    </div>
+                </div>
+                {% endfor %}
+            </section>
+
+            <!-- 2. Reasoning Trace (Analyst) -->
+            <section class="flex flex-col gap-4">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-lg font-bold flex items-center gap-2 text-amber-700">
+                        🧠 Agent Reasoning
+                        <span class="bg-amber-50 text-amber-600 text-xs px-2 py-1 rounded-full">{{ diagnoses|length }}</span>
+                    </h2>
+                </div>
+                {% for diag in diagnoses %}
+                <div class="bg-white p-5 rounded-xl border border-gray-200 shadow-sm diagnosis-card transition-colors">
+                    <div class="flex justify-between items-center mb-3">
+                        <span class="text-[10px] font-mono text-gray-400">{{ diag.incident_id[:12] }}...</span>
+                        <span class="text-xs font-bold text-amber-600">{{ (diag.confidence * 100)|round|int }}% Confidence</span>
+                    </div>
+                    <div class="mb-3">
+                        <p class="text-xs font-semibold uppercase text-gray-400 mb-1">Root Cause</p>
+                        <p class="text-sm leading-relaxed">{{ diag.root_cause }}</p>
+                    </div>
+                    <div class="mb-3">
+                        <p class="text-xs font-semibold uppercase text-gray-400 mb-1">Suggested Fix</p>
+                        <code class="text-[11px] block bg-gray-50 p-2 rounded border border-gray-100 truncate">{{ diag.suggested_fix }}</code>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                        {% for ev in diag.evidence[:2] %}
+                        <span class="bg-blue-50 text-blue-700 text-[9px] px-2 py-0.5 rounded font-medium border border-blue-100">
+                            {{ ev.source|title }}: {{ ev.title[:15] }}...
+                        </span>
+                        {% endfor %}
+                    </div>
+                </div>
+                {% endfor %}
+            </section>
+
+            <!-- 3. Action Log (Remediation) -->
+            <section class="flex flex-col gap-4">
+                <div class="flex items-center justify-between mb-2">
+                    <h2 class="text-lg font-bold flex items-center gap-2 text-green-700">
+                        🔧 Action Log
+                        <span class="bg-green-50 text-green-600 text-xs px-2 py-1 rounded-full">{{ actions|length }}</span>
+                    </h2>
+                </div>
+                {% for action in actions %}
+                <div class="bg-white p-5 rounded-xl border border-gray-200 shadow-sm action-card transition-colors">
+                    <div class="flex justify-between items-center mb-3">
+                        <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-green-100 text-green-700">
+                            {{ action.action_type }}
+                        </span>
+                        {% if action.requires_approval %}
+                        <span class="text-[10px] font-medium text-amber-600">Pending Approval</span>
+                        {% else %}
+                        <span class="text-[10px] font-medium text-green-600">Executed</span>
+                        {% endif %}
+                    </div>
+                    <h4 class="font-bold text-sm mb-2">{{ action.title }}</h4>
+                    <div class="flex gap-2">
+                        <button class="bg-blue-600 text-white text-xs px-3 py-1.5 rounded-lg font-medium hover:bg-blue-700">View PR</button>
+                        <button class="bg-gray-100 text-gray-700 text-xs px-3 py-1.5 rounded-lg font-medium hover:bg-gray-200">Dismiss</button>
+                    </div>
+                </div>
+                {% endfor %}
+            </section>
+        </div>
+    </main>
+
+    <footer class="mt-20 border-t border-gray-200 bg-white py-12 px-8">
+        <div class="max-w-7xl mx-auto flex justify-between items-center text-sm text-gray-500">
+            <div>
+                Built for the <strong>Infriqa Design. Build. Operate. Challenge 2026</strong>
+            </div>
+            <div class="flex gap-4">
+                <a href="#" class="hover:underline">Documentation</a>
+                <a href="#" class="hover:underline">GitHub</a>
+                <a href="#" class="hover:underline">Infriqa Managed</a>
+            </div>
+        </div>
+    </footer>
+</body>
+</html>
