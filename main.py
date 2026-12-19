@@ -1,29 +1,47 @@
 """Root entrypoint for Infriqa Managed.
 
-Combines Order API, Operations Dashboard, and Agent logic into a single app.
+Combines Order API and Operations Dashboard into a single robust app.
 """
-import importlib.util
-from pathlib import Path
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse
 from dashboard.main import app as dashboard_app
+import uuid
+import time
+import random
 
 app = FastAPI(title="Incident Triage Agent", version="0.1.0")
 
 # Mount dashboard
 app.mount("/dashboard", dashboard_app)
 
-# Safely mount test-app (bypass hyphen in folder name)
-try:
-    spec = importlib.util.spec_from_file_location(
-        "test_app_main", "test-app/main.py"
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    app.mount("/api", module.app)
-    api_status = "/api"
-except Exception as e:
-    print(f"Failed to mount API: {e}")
-    api_status = "unavailable"
+# --- Inlined API endpoints so /api is guaranteed available ---
+api_sub = FastAPI(title="Order API")
+
+INVENTORY_DB = {
+    "item_001": {"name": "Widget A", "stock": 100, "price": 29.99},
+    "item_002": {"name": "Widget B", "stock": 50, "price": 49.99},
+    "item_003": {"name": "Widget C", "stock": 200, "price": 9.99},
+    "item_004": {"name": "Gadget X", "stock": 10, "price": 199.99},
+}
+
+@api_sub.get("/health")
+async def api_health():
+    return {"status": "healthy", "service": "order-api"}
+
+@api_sub.get("/inventory/{item_id}")
+async def get_inventory(item_id: str):
+    item = INVENTORY_DB.get(item_id)
+    if not item:
+        raise HTTPException(status_code=404, detail=f"Item {item_id} not found")
+    return {"item_id": item_id, **item, "available": item["stock"] > 0}
+
+@api_sub.post("/orders", status_code=201)
+async def create_order(order: dict):
+    order_id = f"ord_{uuid.uuid4().hex[:12]}"
+    total = sum(INVENTORY_DB.get(i["item_id"], {"price": 10.0})["price"] * i.get("quantity", 1) for i in order.get("items", []))
+    return {"order_id": order_id, "status": "completed", "total": total, "items": order.get("items", [])}
+
+app.mount("/api", api_sub)
 
 @app.get("/")
 async def root():
@@ -32,7 +50,8 @@ async def root():
         "status": "running",
         "endpoints": {
             "dashboard": "/dashboard",
-            "api": api_status,
+            "api": "/api",
+            "health": "/api/health"
         }
     }
 
